@@ -162,6 +162,16 @@ def main():
 
     if not signals:
         print("Hozircha LONG yoki SHORT sharti bajarilmadi.")
+        now = datetime.now(timezone(timedelta(hours=5))).strftime("%Y-%m-%d %H:%M")
+        send_message(
+            "🟢 SKANER ISHLADI\\n\\n"
+            "Manba: OKX Futures\\n"
+            "Tekshirildi: " + str(len(symbols)) + " ta USDT perpetual juftlik\\n"
+            "Timeframe: 15m + 1H\\n"
+            "Natija: hozircha LONG yoki SHORT signali yo'q.\\n"
+            "Vaqt (UTC+5): " + now
+        )
+        print("Telegramga skaner holati yuborildi.")
         return
 
     now = datetime.now(timezone(timedelta(hours=5))).strftime("%Y-%m-%d %H:%M")
