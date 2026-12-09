@@ -1,255 +1,186 @@
-
-import os
 import json
+import os
 import time
-import urllib.request
 import urllib.parse
-from datetime import datetime, timezone, timedelta
+import urllib.request
+from datetime import datetime, timedelta, timezone
 
 TOKEN = os.getenv("TELEGRAM_BOT_TOKEN")
 CHAT_ID = os.getenv("TELEGRAM_CHAT_ID")
-BASE = "https://api-dev.pipai.org"
+BASE = "https://openapi.okx.com"
+MIN_TURNOVER_USDT = 5_000_000
+MAX_SYMBOLS = 50
+MAX_SIGNALS_PER_RUN = 5
 
 
 def api(path, params=None):
     query = urllib.parse.urlencode(params or {})
     url = BASE + path + ("?" + query if query else "")
-    req = urllib.request.Request(
-        url, headers={"User-Agent": "Mozilla/5.0"}
+    request = urllib.request.Request(
+        url, headers={"User-Agent": "Mozilla/5.0 futures-signals-bot"}
     )
-    with urllib.request.urlopen(req, timeout=20) as r:
-        return json.loads(r.read().decode())
+    with urllib.request.urlopen(request, timeout=25) as response:
+        payload = json.loads(response.read().decode("utf-8"))
+    if payload.get("code") != "0":
+        raise RuntimeError(f"OKX API error {payload.get('code')}: {payload.get('msg')}")
+    return payload.get("data", [])
 
 
 def send_message(message):
     if not TOKEN or not CHAT_ID:
         raise ValueError("Telegram sozlamalari topilmadi")
-
     url = f"https://api.telegram.org/bot{TOKEN}/sendMessage"
-    data = urllib.parse.urlencode({
-        "chat_id": CHAT_ID,
-        "text": message
-    }).encode()
-
-    req = urllib.request.Request(url, data=data)
-    with urllib.request.urlopen(req, timeout=20) as r:
-        print(r.read().decode())
+    data = urllib.parse.urlencode({"chat_id": CHAT_ID, "text": message}).encode("utf-8")
+    request = urllib.request.Request(url, data=data)
+    with urllib.request.urlopen(request, timeout=25) as response:
+        result = json.loads(response.read().decode("utf-8"))
+    if not result.get("ok"):
+        raise RuntimeError(f"Telegram API xatosi: {result}")
 
 
 def ema(values, period):
     result = [values[0]]
-    k = 2 / (period + 1)
+    multiplier = 2 / (period + 1)
     for price in values[1:]:
-        result.append(price * k + result[-1] * (1 - k))
+        result.append(price * multiplier + result[-1] * (1 - multiplier))
     return result
 
 
 def rsi(values, period=14):
-    gains = []
-    losses = []
-
-    for i in range(1, len(values)):
-        change = values[i] - values[i - 1]
-        gains.append(max(change, 0))
-        losses.append(max(-change, 0))
-
+    changes = [values[i] - values[i - 1] for i in range(1, len(values))]
+    gains = [max(change, 0) for change in changes]
+    losses = [max(-change, 0) for change in changes]
     avg_gain = sum(gains[:period]) / period
     avg_loss = sum(losses[:period]) / period
-
-    for i in range(period, len(gains)):
-        avg_gain = (
-            avg_gain * (period - 1) + gains[i]
-        ) / period
-        avg_loss = (
-            avg_loss * (period - 1) + losses[i]
-        ) / period
-
+    for i in range(period, len(changes)):
+        avg_gain = (avg_gain * (period - 1) + gains[i]) / period
+        avg_loss = (avg_loss * (period - 1) + losses[i]) / period
     if avg_loss == 0:
-        return 100
-
+        return 100.0
     return 100 - (100 / (1 + avg_gain / avg_loss))
 
 
 def atr(candles, period=14):
-    trs = []
-
+    ranges = []
     for i in range(1, len(candles)):
         high = float(candles[i][2])
         low = float(candles[i][3])
         previous_close = float(candles[i - 1][4])
-
-        tr = max(
-            high - low,
-            abs(high - previous_close),
-            abs(low - previous_close)
-        )
-        trs.append(tr)
-
-    return sum(trs[-period:]) / period
+        ranges.append(max(high - low, abs(high - previous_close), abs(low - previous_close)))
+    return sum(ranges[-period:]) / period
 
 
-def get_data(symbol, interval):
-    candles = api("/fapi/v1/klines", {
-        "symbol": symbol,
-        "interval": interval,
-        "limit": 220
-    })
-
-    # Охирги, ҳали ёпилмаган шамни чиқариб ташлаймиз
-    return candles[:-1]
+def get_closed_candles(inst_id, bar):
+    rows = api("/api/v5/market/candles", {"instId": inst_id, "bar": bar, "limit": "220"})
+    closed = [row for row in rows if len(row) > 8 and row[8] == "1"]
+    closed.sort(key=lambda row: int(row[0]))
+    return closed
 
 
-def analyze(symbol):
-    c15 = get_data(symbol, "15m")
-    c1h = get_data(symbol, "1h")
+def get_liquid_usdt_swaps():
+    instruments = api("/api/v5/public/instruments", {"instType": "SWAP"})
+    tickers = api("/api/v5/market/tickers", {"instType": "SWAP"})
+    live = {
+        item["instId"] for item in instruments
+        if item.get("state") == "live"
+        and item.get("settleCcy") == "USDT"
+        and item.get("ctType") == "linear"
+    }
+    liquid = []
+    for ticker in tickers:
+        inst_id = ticker.get("instId", "")
+        if inst_id not in live:
+            continue
+        last = float(ticker.get("last") or 0)
+        base_volume = float(ticker.get("volCcy24h") or 0)
+        turnover = last * base_volume
+        if last > 0 and turnover >= MIN_TURNOVER_USDT:
+            liquid.append((inst_id, turnover))
+    liquid.sort(key=lambda item: item[1], reverse=True)
+    return liquid[:MAX_SYMBOLS]
 
+
+def analyze(inst_id):
+    c15 = get_closed_candles(inst_id, "15m")
+    c1h = get_closed_candles(inst_id, "1H")
     if len(c15) < 205 or len(c1h) < 205:
         return None
 
     close15 = [float(c[4]) for c in c15]
     close1h = [float(c[4]) for c in c1h]
-
-    e20_15 = ema(close15, 20)
-    e50_15 = ema(close15, 50)
-    e200_15 = ema(close15, 200)
-
-    e20_1h = ema(close1h, 20)
-    e50_1h = ema(close1h, 50)
-    e200_1h = ema(close1h, 200)
-
-    current = close15[-1]
-    current_1h = close1h[-1]
-
+    e20_15, e50_15, e200_15 = ema(close15, 20), ema(close15, 50), ema(close15, 200)
+    e20_1h, e50_1h, e200_1h = ema(close1h, 20), ema(close1h, 50), ema(close1h, 200)
+    current, current1h = close15[-1], close1h[-1]
     rsi_value = rsi(close15)
     atr_value = atr(c15)
-
     volumes = [float(c[5]) for c in c15]
-    avg_volume = sum(volumes[-21:-1]) / 20
-    volume_ok = volumes[-1] > avg_volume
+    volume_ok = volumes[-1] > sum(volumes[-21:-1]) / 20
 
-    long_condition = (
-        e20_1h[-1] > e50_1h[-1]
-        and current_1h > e200_1h[-1]
-        and e20_15[-1] > e50_15[-1]
-        and current > e20_15[-1]
-        and current > e200_15[-1]
-        and 52 <= rsi_value <= 68
-        and volume_ok
+    long_ok = (
+        e20_1h[-1] > e50_1h[-1] and current1h > e200_1h[-1]
+        and e20_15[-2] <= e50_15[-2] and e20_15[-1] > e50_15[-1]
+        and current > e200_15[-1] and 52 <= rsi_value <= 68 and volume_ok
     )
-
-    short_condition = (
-        e20_1h[-1] < e50_1h[-1]
-        and current_1h < e200_1h[-1]
-        and e20_15[-1] < e50_15[-1]
-        and current < e20_15[-1]
-        and current < e200_15[-1]
-        and 32 <= rsi_value <= 48
-        and volume_ok
+    short_ok = (
+        e20_1h[-1] < e50_1h[-1] and current1h < e200_1h[-1]
+        and e20_15[-2] >= e50_15[-2] and e20_15[-1] < e50_15[-1]
+        and current < e200_15[-1] and 32 <= rsi_value <= 48 and volume_ok
     )
-
-    if not long_condition and not short_condition:
+    if not long_ok and not short_ok:
         return None
 
-    direction = "LONG" if long_condition else "SHORT"
-    entry = current
+    direction = "LONG" if long_ok else "SHORT"
     risk = atr_value * 1.5
-
     if direction == "LONG":
-        sl = entry - risk
-        tp1 = entry + risk
-        tp2 = entry + risk * 2
-        tp3 = entry + risk * 3
+        sl, tp1, tp2, tp3 = current-risk, current+risk, current+2*risk, current+3*risk
     else:
-        sl = entry + risk
-        tp1 = entry - risk
-        tp2 = entry - risk * 2
-        tp3 = entry - risk * 3
-
+        sl, tp1, tp2, tp3 = current+risk, current-risk, current-2*risk, current-3*risk
     return {
-        "symbol": symbol,
-        "direction": direction,
-        "entry": entry,
-        "sl": sl,
-        "tp1": tp1,
-        "tp2": tp2,
-        "tp3": tp3,
-        "rsi": rsi_value
+        "instrument": inst_id, "direction": direction, "entry": current,
+        "sl": sl, "tp1": tp1, "tp2": tp2, "tp3": tp3, "rsi": rsi_value
     }
 
 
 def main():
-    print("Futures skaneri ishga tushdi")
+    print("OKX Futures skaneri ishga tushdi")
+    if not TOKEN or not CHAT_ID:
+        raise ValueError("GitHub Secrets ichida Telegram sozlamalari topilmadi")
 
-    info = api("/fapi/v1/exchangeInfo")
-
-    valid_symbols = {
-        s["symbol"] for s in info["symbols"]
-        if s["quoteAsset"] == "USDT"
-        and s["contractType"] == "PERPETUAL"
-        and s["status"] == "TRADING"
-    }
-
-    tickers = api("/fapi/v1/ticker/24hr")
-
-    liquid = [
-        t for t in tickers
-        if t["symbol"] in valid_symbols
-        and float(t["quoteVolume"]) >= 5000000
-    ]
-
-    liquid.sort(
-        key=lambda x: float(x["quoteVolume"]),
-        reverse=True
-    )
-
-    print("Текшириладиган жуфтликлар:", min(50, len(liquid)))
-
+    symbols = get_liquid_usdt_swaps()
+    print(f"Tekshiriladigan OKX USDT perpetual juftliklar: {len(symbols)}")
     signals = []
-
-    for ticker in liquid[:50]:
-        symbol = ticker["symbol"]
-
+    for inst_id, turnover in symbols:
         try:
-            result = analyze(symbol)
-
-            if result:
-                signals.append(result)
-                print("Signal:", symbol, result["direction"])
-
-        except Exception as e:
-            print("Xatolik:", symbol, str(e))
-
-        # API'га ортиқча сўров юбормаслик учун
-        time.sleep(0.2)
+            signal = analyze(inst_id)
+            if signal:
+                signal["turnover"] = turnover
+                signals.append(signal)
+                print(f"Signal: {inst_id} {signal['direction']}")
+        except Exception as error:
+            print(f"Xatolik {inst_id}: {error}")
+        time.sleep(0.15)
 
     if not signals:
-        print("Hozircha signal topilmadi.")
+        print("Hozircha LONG yoki SHORT sharti bajarilmadi.")
         return
 
-    now = datetime.now(
-        timezone(timedelta(hours=5))
-    ).strftime("%Y-%m-%d %H:%M")
-
-    for s in signals:
+    now = datetime.now(timezone(timedelta(hours=5))).strftime("%Y-%m-%d %H:%M")
+    for signal in signals[:MAX_SIGNALS_PER_RUN]:
         message = (
-            f"🚨 BINANCE FUTURES SIGNAL\n\n"
-            f"Coin: {s['symbol']}\n"
-            f"Yo'nalish: {s['direction']}\n"
-            f"Timeframe: 15m + 1H\n\n"
-            f"Entry: {s['entry']:.8g}\n"
-            f"Stop Loss: {s['sl']:.8g}\n"
-            f"TP1: {s['tp1']:.8g}\n"
-            f"TP2: {s['tp2']:.8g}\n"
-            f"TP3: {s['tp3']:.8g}\n\n"
-            f"RSI: {s['rsi']:.1f}\n"
+            "📊 OKX FUTURES SIGNAL\n\n"
+            f"Juftlik: {signal['instrument']}\n"
+            f"Yo'nalish: {signal['direction']}\n"
+            "Timeframe: 15m + 1H\nManba: OKX\n\n"
+            f"Entry: {signal['entry']:.8g}\nStop Loss: {signal['sl']:.8g}\n"
+            f"TP1: {signal['tp1']:.8g}\nTP2: {signal['tp2']:.8g}\nTP3: {signal['tp3']:.8g}\n\n"
+            f"RSI: {signal['rsi']:.1f}\n"
+            f"24h taxminiy aylanma: {signal['turnover']:,.0f} USDT\n"
             f"Vaqt (UTC+5): {now}\n\n"
-            f"⚠️ Avtomatik tahlil. Kafolatlangan signal emas."
+            "⚠️ Avtomatik texnik tahlil, foyda kafolati emas. "
+            "Binance'da order ochishdan oldin narxni tekshiring."
         )
-
-        try:
-            send_message(message)
-        except Exception as e:
-            print("Telegram xatosi:", str(e))
+        send_message(message)
+        print(f"Telegramga yuborildi: {signal['instrument']}")
 
 
 if __name__ == "__main__":
