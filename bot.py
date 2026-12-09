@@ -1,6 +1,7 @@
 
 import os
 import json
+import time
 import urllib.request
 import urllib.parse
 from datetime import datetime, timezone, timedelta
@@ -8,6 +9,7 @@ from datetime import datetime, timezone, timedelta
 TOKEN = os.getenv("TELEGRAM_BOT_TOKEN")
 CHAT_ID = os.getenv("TELEGRAM_CHAT_ID")
 BASE = "https://api-dev.pipai.org"
+
 
 def api(path, params=None):
     query = urllib.parse.urlencode(params or {})
@@ -17,6 +19,7 @@ def api(path, params=None):
     )
     with urllib.request.urlopen(req, timeout=20) as r:
         return json.loads(r.read().decode())
+
 
 def send_message(message):
     if not TOKEN or not CHAT_ID:
@@ -32,6 +35,7 @@ def send_message(message):
     with urllib.request.urlopen(req, timeout=20) as r:
         print(r.read().decode())
 
+
 def ema(values, period):
     result = [values[0]]
     k = 2 / (period + 1)
@@ -39,9 +43,11 @@ def ema(values, period):
         result.append(price * k + result[-1] * (1 - k))
     return result
 
+
 def rsi(values, period=14):
     gains = []
     losses = []
+
     for i in range(1, len(values)):
         change = values[i] - values[i - 1]
         gains.append(max(change, 0))
@@ -51,26 +57,36 @@ def rsi(values, period=14):
     avg_loss = sum(losses[:period]) / period
 
     for i in range(period, len(gains)):
-        avg_gain = (avg_gain * (period - 1) + gains[i]) / period
-        avg_loss = (avg_loss * (period - 1) + losses[i]) / period
+        avg_gain = (
+            avg_gain * (period - 1) + gains[i]
+        ) / period
+        avg_loss = (
+            avg_loss * (period - 1) + losses[i]
+        ) / period
 
     if avg_loss == 0:
         return 100
+
     return 100 - (100 / (1 + avg_gain / avg_loss))
+
 
 def atr(candles, period=14):
     trs = []
+
     for i in range(1, len(candles)):
         high = float(candles[i][2])
         low = float(candles[i][3])
         previous_close = float(candles[i - 1][4])
+
         tr = max(
             high - low,
             abs(high - previous_close),
             abs(low - previous_close)
         )
         trs.append(tr)
+
     return sum(trs[-period:]) / period
+
 
 def get_data(symbol, interval):
     candles = api("/fapi/v1/klines", {
@@ -78,7 +94,10 @@ def get_data(symbol, interval):
         "interval": interval,
         "limit": 220
     })
+
+    # Охирги, ҳали ёпилмаган шамни чиқариб ташлаймиз
     return candles[:-1]
+
 
 def analyze(symbol):
     c15 = get_data(symbol, "15m")
@@ -100,6 +119,7 @@ def analyze(symbol):
 
     current = close15[-1]
     current_1h = close1h[-1]
+
     rsi_value = rsi(close15)
     atr_value = atr(c15)
 
@@ -156,10 +176,12 @@ def analyze(symbol):
         "rsi": rsi_value
     }
 
+
 def main():
-    print("Binance Futures skaneri ishga tushdi")
+    print("Futures skaneri ishga tushdi")
 
     info = api("/fapi/v1/exchangeInfo")
+
     valid_symbols = {
         s["symbol"] for s in info["symbols"]
         if s["quoteAsset"] == "USDT"
@@ -168,29 +190,40 @@ def main():
     }
 
     tickers = api("/fapi/v1/ticker/24hr")
+
     liquid = [
         t for t in tickers
         if t["symbol"] in valid_symbols
         and float(t["quoteVolume"]) >= 5000000
     ]
+
     liquid.sort(
         key=lambda x: float(x["quoteVolume"]),
         reverse=True
     )
 
+    print("Текшириладиган жуфтликлар:", min(50, len(liquid)))
+
     signals = []
-    for ticker in liquid[:20]:
+
+    for ticker in liquid[:50]:
         symbol = ticker["symbol"]
+
         try:
             result = analyze(symbol)
+
             if result:
                 signals.append(result)
                 print("Signal:", symbol, result["direction"])
+
         except Exception as e:
             print("Xatolik:", symbol, str(e))
 
+        # API'га ортиқча сўров юбормаслик учун
+        time.sleep(0.2)
+
     if not signals:
-        print("Hozircha tasdiqlangan signal topilmadi.")
+        print("Hozircha signal topilmadi.")
         return
 
     now = datetime.now(
@@ -210,9 +243,14 @@ def main():
             f"TP3: {s['tp3']:.8g}\n\n"
             f"RSI: {s['rsi']:.1f}\n"
             f"Vaqt (UTC+5): {now}\n\n"
-            f"⚠️ Bu avtomatik tahlil, kafolatlangan signal emas."
+            f"⚠️ Avtomatik tahlil. Kafolatlangan signal emas."
         )
-        send_message(message)
+
+        try:
+            send_message(message)
+        except Exception as e:
+            print("Telegram xatosi:", str(e))
+
 
 if __name__ == "__main__":
     main()
