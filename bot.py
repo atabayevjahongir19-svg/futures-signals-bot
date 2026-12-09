@@ -9,7 +9,7 @@ TOKEN = os.getenv("TELEGRAM_BOT_TOKEN")
 CHAT_ID = os.getenv("TELEGRAM_CHAT_ID")
 BASE = "https://openapi.okx.com"
 MIN_TURNOVER_USDT = 5_000_000
-MAX_SYMBOLS = 50
+MAX_SYMBOLS = 100
 MAX_SIGNALS_PER_RUN = 5
 
 
