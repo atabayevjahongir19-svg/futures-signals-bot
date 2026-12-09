@@ -7,7 +7,7 @@ from datetime import datetime, timezone, timedelta
 
 TOKEN = os.getenv("TELEGRAM_BOT_TOKEN")
 CHAT_ID = os.getenv("TELEGRAM_CHAT_ID")
-BASE = "https://fapi.binance.com"
+BASE = "https://api-dev.pipai.org"
 
 def api(path, params=None):
     query = urllib.parse.urlencode(params or {})
