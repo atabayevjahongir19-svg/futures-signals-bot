@@ -103,43 +103,38 @@ def get_liquid_usdt_swaps():
 def analyze(inst_id):
     c15 = get_closed_candles(inst_id, "15m")
     c1h = get_closed_candles(inst_id, "1H")
-    if len(c15) < 205 or len(c1h) < 205:
-        return None
-
+    if len(c15) < 205 or len(c1h) < 205: return None
     close15 = [float(c[4]) for c in c15]
     close1h = [float(c[4]) for c in c1h]
+    high15 = [float(c[2]) for c in c15]
+    low15 = [float(c[3]) for c in c15]
     e20_15, e50_15, e200_15 = ema(close15, 20), ema(close15, 50), ema(close15, 200)
     e20_1h, e50_1h, e200_1h = ema(close1h, 20), ema(close1h, 50), ema(close1h, 200)
-    current, current1h = close15[-1], close1h[-1]
-    rsi_value = rsi(close15)
+    current, previous, current1h = close15[-1], close15[-2], close1h[-1]
+    rsi_value, previous_rsi = rsi(close15), rsi(close15[:-1])
     atr_value = atr(c15)
     volumes = [float(c[5]) for c in c15]
-    volume_ok = volumes[-1] > sum(volumes[-21:-1]) / 20
-
-    long_ok = (
-        e20_1h[-1] > e50_1h[-1] and current1h > e200_1h[-1]
-        and e20_15[-2] <= e50_15[-2] and e20_15[-1] > e50_15[-1]
-        and current > e200_15[-1] and 52 <= rsi_value <= 68 and volume_ok
-    )
-    short_ok = (
-        e20_1h[-1] < e50_1h[-1] and current1h < e200_1h[-1]
-        and e20_15[-2] >= e50_15[-2] and e20_15[-1] < e50_15[-1]
-        and current < e200_15[-1] and 32 <= rsi_value <= 48 and volume_ok
-    )
-    if not long_ok and not short_ok:
-        return None
-
-    direction = "LONG" if long_ok else "SHORT"
+    avg_vol = sum(volumes[-21:-1]) / 20
+    volume_ok, volume_surge = volumes[-1] > avg_vol, volumes[-1] > avg_vol * 1.2
+    long_ok = (e20_1h[-1] > e50_1h[-1] and current1h > e200_1h[-1] and e20_15[-2] <= e50_15[-2] and e20_15[-1] > e50_15[-1] and current > e200_15[-1] and 52 <= rsi_value <= 68 and volume_ok)
+    short_ok = (e20_1h[-1] < e50_1h[-1] and current1h < e200_1h[-1] and e20_15[-2] >= e50_15[-2] and e20_15[-1] < e50_15[-1] and current < e200_15[-1] and 32 <= rsi_value <= 48 and volume_ok)
+    direction = "LONG" if long_ok else "SHORT" if short_ok else None
+    signal_type = "TASDIQLANGAN"
+    resistance, support = max(high15[-21:-1]), min(low15[-21:-1])
+    ld = (resistance-current)/current if current > 0 else 999
+    sd = (current-support)/current if current > 0 else 999
+    pld = (resistance-previous)/previous if previous > 0 else 999
+    psd = (previous-support)/previous if previous > 0 else 999
+    early_long = (e20_1h[-1] > e50_1h[-1] and current1h > e200_1h[-1] and e20_15[-1] > e50_15[-1] and e20_15[-1] > e20_15[-2] and current > e20_15[-1] and 50 <= rsi_value <= 67 and rsi_value > previous_rsi and volume_surge and 0 <= ld <= 0.006 and pld > 0.006)
+    early_short = (e20_1h[-1] < e50_1h[-1] and current1h < e200_1h[-1] and e20_15[-1] < e50_15[-1] and e20_15[-1] < e20_15[-2] and current < e20_15[-1] and 33 <= rsi_value <= 50 and rsi_value < previous_rsi and volume_surge and 0 <= sd <= 0.006 and psd > 0.006)
+    if direction is None:
+        if early_long: direction, signal_type = "LONG", "ERTA"
+        elif early_short: direction, signal_type = "SHORT", "ERTA"
+        else: return None
     risk = atr_value * 1.5
-    if direction == "LONG":
-        sl, tp1, tp2, tp3 = current-risk, current+risk, current+2*risk, current+3*risk
-    else:
-        sl, tp1, tp2, tp3 = current+risk, current-risk, current-2*risk, current-3*risk
-    return {
-        "instrument": inst_id, "direction": direction, "entry": current,
-        "sl": sl, "tp1": tp1, "tp2": tp2, "tp3": tp3, "rsi": rsi_value
-    }
-
+    if direction == "LONG": sl, tp1, tp2, tp3 = current-risk, current+risk, current+2*risk, current+3*risk
+    else: sl, tp1, tp2, tp3 = current+risk, current-risk, current-2*risk, current-3*risk
+    return {"instrument": inst_id, "direction": direction, "signal_type": signal_type, "entry": current, "sl": sl, "tp1": tp1, "tp2": tp2, "tp3": tp3, "rsi": rsi_value}
 
 def main():
     print("OKX Futures skaneri ishga tushdi")
@@ -179,6 +174,7 @@ def main():
         message = (
             "📊 OKX FUTURES SIGNAL\n\n"
             f"Juftlik: {signal['instrument']}\n"
+            "Signal turi: " + signal["signal_type"] + "\n"
             f"Yo'nalish: {signal['direction']}\n"
             "Timeframe: 15m + 1H\nManba: OKX\n\n"
             f"Entry: {signal['entry']:.8g}\nStop Loss: {signal['sl']:.8g}\n"
