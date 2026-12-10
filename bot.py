@@ -9,7 +9,6 @@ TOKEN = os.getenv("TELEGRAM_BOT_TOKEN")
 CHAT_ID = os.getenv("TELEGRAM_CHAT_ID")
 BASE = "https://openapi.okx.com"
 MIN_TURNOVER_USDT = 5_000_000
-MAX_SYMBOLS = 100
 MAX_SIGNALS_PER_RUN = 3
 MAX_FUNDING_ABS = 0.0005  # 0.05%
 MIN_OI_USD = 100_000
@@ -100,7 +99,8 @@ def get_liquid_usdt_swaps():
         if last > 0 and turnover >= MIN_TURNOVER_USDT:
             liquid.append((inst_id, turnover))
     liquid.sort(key=lambda item: item[1], reverse=True)
-    return liquid[:MAX_SYMBOLS]
+    # Scan every active linear USDT swap that passes the minimum liquidity filter.
+    return liquid
 
 
 def get_market_metrics(inst_id, oi_map):
@@ -157,7 +157,6 @@ def analyze(inst_id, turnover, oi_map, btc_trend):
     if avg_vol <= 0 or atr_value <= 0:
         return None
 
-    # Use the previous 20 fully closed candles as the breakout range.
     resistance = max(high15[-21:-1])
     support = min(low15[-21:-1])
     volume_surge = volumes[-1] >= avg_vol * VOLUME_MULTIPLIER
@@ -189,7 +188,6 @@ def analyze(inst_id, turnover, oi_map, btc_trend):
     if not direction:
         return None
 
-    # Avoid chasing a move that is already too far from its short-term EMA.
     distance_from_ema = abs(current - e20_15[-1]) / current
     if distance_from_ema > 0.015:
         return None
@@ -214,9 +212,8 @@ def main():
         raise ValueError("GitHub Secrets ichida Telegram sozlamalari topilmadi")
 
     symbols = get_liquid_usdt_swaps()
-    print(f"Tekshiriladigan OKX USDT perpetual juftliklar: {len(symbols)}")
+    print(f"Tekshiriladigan OKX USDT perpetual juftliklar (24h aylanma >= $5M): {len(symbols)}")
 
-    # One bulk OI request for all OKX swaps; OI is used as a minimum liquidity check.
     oi_rows = api("/api/v5/public/open-interest", {"instType": "SWAP"})
     oi_map = {row.get("instId"): row for row in oi_rows if row.get("instId")}
     btc_trend = get_btc_trend()
@@ -240,7 +237,7 @@ def main():
         send_message(
             "🟢 SKANER ISHLADI\n\n"
             "Manba: OKX Futures\n"
-            f"Tekshirildi: {len(symbols)} ta USDT perpetual juftlik\n"
+            f"Tekshirildi: {len(symbols)} ta ликвид USDT perpetual juftlik (24h aylanma >= $5M)\n"
             f"BTC 1H trend: {btc_trend}\n"
             "Filtrlar: 15m breakout + 1H trend + volume + RSI + OI + Funding\n"
             "Natija: tasdiqlangan signal yo'q.\n"
