@@ -122,13 +122,18 @@ def market_universe():
     return markets
 
 
-def btc_is_bullish():
+def btc_market_context():
+    """BTC is context only; it must never veto an otherwise valid altcoin setup."""
     rows = closed_candles("BTC-USDT-SWAP", "1H")
     if len(rows) < 205:
-        return False
+        return "ANIQLANMADI"
     closes = [float(x[4]) for x in rows]
     e20, e50, e200 = ema(closes, 20), ema(closes, 50), ema(closes, 200)
-    return closes[-1] > e200[-1] and e20[-1] > e50[-1]
+    if closes[-1] > e200[-1] and e20[-1] > e50[-1]:
+        return "LONG"
+    if closes[-1] < e200[-1] and e20[-1] < e50[-1]:
+        return "SHORT"
+    return "NEUTRAL"
 
 
 def inspect_price(inst, last, turnover):
@@ -239,8 +244,8 @@ def main():
         raise RuntimeError("GitHub Secrets ichida TELEGRAM_BOT_TOKEN va TELEGRAM_CHAT_ID bo'lishi kerak")
     state = load_state()
     markets = market_universe()
-    btc_bull = btc_is_bullish()
-    print("OKX liquid USDT swaps:", len(markets), "BTC 1H bullish:", btc_bull)
+    btc_context = btc_market_context()
+    print("OKX liquid USDT swaps:", len(markets), "BTC 1H context:", btc_context)
 
     candidates = []
     errors = 0
@@ -281,8 +286,6 @@ def main():
         oi_change = item.get("oi_change")
         if oi_change is None or oi_change < 0.5:
             continue
-        if not btc_bull:
-            continue
         kind = "TASDIQLANGAN LONG" if item["confirmed_setup"] else "ERTA LONG"
         if kind == "ERTA LONG" and not item["early"]:
             continue
@@ -312,7 +315,7 @@ def main():
             "\nHajm / 20 sham o'rtachasi: " + format(item["volume_ratio"], ".2f") + "x" +
             "\nOI o'zgarishi (1H): +" + format(oi_change, ".2f") + "%" +
             "\n24h aylanma: " + format(item["turnover"], ",.0f") + " USDT" +
-            "\nBTC 1H: LONG" +
+            "\nBTC 1H (faqat kontekst): " + btc_context +
             "\nVaqt (UTC+5): " + now_text +
             ("\n\n⚠️ Erta ogohlantirish: kirishdan oldin grafikni tekshiring." if kind == "ERTA LONG"
              else "\n\n⚠️ Tasdiq texnik filtrlar asosida; foyda kafolati emas.")
@@ -337,7 +340,7 @@ def main():
     summary = (
         "🔎 OKX LONG SKANER ISHLADI" +
         "\nTekshirildi: " + str(len(markets)) + " ta likvid USDT perpetual" +
-        "\nBTC 1H: " + ("LONG" if btc_bull else "LONG uchun mos emas") +
+        "\nBTC 1H konteksti (filtr emas): " + btc_context +
         "\nErta LONG: " + str(early_sent) +
         "\nTasdiqlangan LONG: " + str(confirmed_sent) +
         "\nAPI xatolari: " + str(errors) +
