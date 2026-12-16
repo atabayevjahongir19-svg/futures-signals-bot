@@ -8,6 +8,9 @@ on:
   schedule:
     - cron: "*/15 * * * *"
 
+permissions:
+  contents: read
+
 jobs:
   run-bot:
     runs-on: ubuntu-latest
@@ -18,6 +21,13 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: "3.13"
+      - name: Restore signal history
+        uses: actions/cache@v4
+        with:
+          path: bot_state.json
+          key: okx-bot-state-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            okx-bot-state-
       - name: Run Telegram bot
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
